@@ -55,7 +55,11 @@
   .keys{font-size:13px}
   kbd{background:#3a4260;border-radius:4px;padding:1px 6px;font-family:inherit;color:var(--text)}
   /* "Hurry!" warning when the bath is about to catch her */
-  #hurry{position:absolute;top:12px;left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:999px;
+  /* Active power-ups badge */
+  #powers{position:absolute;top:12px;left:50%;transform:translateX(-50%);padding:5px 12px;border-radius:999px;
+    background:rgba(30,34,50,.8);color:#fff;font-weight:700;font-size:14px;white-space:nowrap;pointer-events:none}
+  #powers:empty{display:none}
+  #hurry{position:absolute;top:50px;left:50%;transform:translateX(-50%);padding:6px 14px;border-radius:999px;
     background:rgba(60,140,220,.85);color:#fff;font-weight:700;font-size:15px;white-space:nowrap;
     pointer-events:none;opacity:0;transition:opacity .15s}
   .blink{animation:blink 1.1s steps(2,start) infinite}
@@ -80,11 +84,13 @@
         <p class="big">How far can Chichi get?</p>
         <p>The road never ends. Every row forward is a point, and the traffic gets a little faster the further you go. One hit and it's game over.</p>
         <p>Don't dawdle: bath time is creeping up behind her 🛁</p>
+        <p>Grab ⏳ to slow the cars, and 🔔 for a shield that blocks one hit.</p>
         <button class="play" id="playBtn">Play</button>
         <p class="keys keys-only">Move with <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> · <kbd>Space</kbd> to start · <kbd>M</kbd> mutes · <kbd>P</kbd> pauses</p>
         <p class="keys touch-only">Swipe up, down, left or right anywhere to move. Tap to hop forward.</p>
       </div>
 
+      <div id="powers"></div>
       <div id="hurry">🛁 Hurry! Bath time!</div>
 
       <div class="overlay" id="overScreen" hidden>
@@ -363,6 +369,13 @@
       meow({ pitch: 0.85, dur: 0.65, vol: 0.45, delay: 0.3 });                      // grumpy wet "mrrraow"
     },
     bump:  () => tone(190, 120, 0.07, 'triangle', 0.09),                           // bumped into a tree or rock
+    powerup: () => [784, 988, 1319].forEach((f, i) => tone(f, f, 0.08, 'triangle', 0.09, i * 0.06)),
+    slow:  () => tone(700, 220, 0.5, 'sine', 0.1, 0.18),                            // time "winds down"
+    shieldPop: () => {                                                             // the bell saved her
+      tone(1500, 600, 0.18, 'triangle', 0.1);
+      noise(0.1, 0.1);
+      meow({ pitch: 1.5, dur: 0.2, vol: 0.35, delay: 0.15 });
+    },
     newBest: () => meow({ pitch: 1.15, dur: 0.55, delay: 0.2 }),
     purr:  () => purr(),
   };
@@ -408,6 +421,41 @@
     return g;
   }
 
+  // ---- Power-ups: ⏳ hourglass slows the cars, 🔔 bell is a shield for one hit ----
+  const SLOW_TIME = 5;          // seconds the hourglass lasts
+  const SLOW_FACTOR = 0.4;      // cars drive at 40% speed while it's active
+  const GRACE_TIME = 1.5;       // seconds she can't be hit after her shield pops
+  const PICKUP_CHANCE = 0.16;   // chance a grass row (past the first few) gets a power-up
+  let pickups = [];             // { row, col, type, mesh, taken }
+  let slowTimer = 0, shield = false, graceTimer = 0, trafficMul = 1;
+
+  function makePickupMesh(type) {
+    const g = new THREE.Group();
+    if (type === 'slow') {                                       // hourglass
+      const glass = mat('#7cc8ff', '#3a8fd6');
+      const top = blob(CONE, glass, 0, 0.11, 0, 0.15, 0.22, 0.15);
+      top.rotation.x = Math.PI;                                  // upper bulb points down
+      g.add(top, blob(CONE, glass, 0, -0.11, 0, 0.15, 0.22, 0.15));
+      for (const y of [-0.235, 0.235]) g.add(blob(CYL, mat('#2f7fd0', '#1f5fa8'), 0, y, 0, 0.19, 0.04, 0.19));
+      g.add(blob(SPHERE, mat('#ffe9a8', '#ffcc55'), 0, -0.17, 0, 0.09, 0.04, 0.09));   // sand
+    } else {                                                     // golden collar bell
+      const gold = mat('#ffcc33', '#e0a000');
+      g.add(blob(SPHERE, gold, 0, 0, 0, 0.19, 0.19, 0.19));
+      g.add(blob(CYL, gold, 0, 0.2, 0, 0.05, 0.08, 0.05));
+      g.add(blob(CYL, '#e0455a', 0, 0.06, 0, 0.21, 0.04, 0.21)); // red collar band
+      g.add(blob(SPHERE, '#5a3a10', 0, -0.07, 0.16, 0.06, 0.025, 0.03));  // the slot
+    }
+    // A glowing ring on the grass so it's easy to spot on a small screen.
+    const glowColor = type === 'slow' ? '#7cc8ff' : '#ffd84a';
+    const glow = new THREE.Mesh(CYL, new THREE.MeshBasicMaterial({ color: glowColor, transparent: true, opacity: 0.45, depthWrite: false }));
+    glow.scale.set(0.32, 0.005, 0.32);
+    glow.material.opacity = 0.6;
+    glow.position.y = -0.34;
+    g.add(glow);
+    g.scale.setScalar(1.6);
+    return g;
+  }
+
   // Things on the grass she can't walk through.
   function makeObstacle(x) {
     const kind = pick(['tree', 'tree', 'bush', 'rock']);
@@ -434,7 +482,8 @@
   }
 
   // blocked = set of columns with an obstacle on this grass row.
-  function makeGrass(r, blocked = new Set()) {
+  // power = optional { col, type } power-up sitting on this row.
+  function makeGrass(r, blocked = new Set(), power = null) {
     const g = new THREE.Group();
     g.position.z = r;
     const shade = (r & 1) ? '#5aab63' : '#62b36b';
@@ -453,6 +502,12 @@
     // Edge line on the road just behind this row
     if (isRoadRow(r + 1)) g.add(box(60, 0.01, 0.05, '#e8e8e8', 0, 0.006, 0.56, { cast: false }));
     for (const c of blocked) g.add(makeObstacle(colX(c)));
+    if (power) {
+      const mesh = makePickupMesh(power.type);
+      mesh.position.set(colX(power.col), 0.55, 0);
+      g.add(mesh);
+      pickups.push({ row: r, col: power.col, type: power.type, mesh, taken: false });
+    }
     scene.add(g);
     rows.set(r, { type: 'grass', group: g, blocked });
   }
@@ -543,7 +598,16 @@
       if (passable(s)) sets = s;
     }
     if (!sets) sets = Array.from({ length: grassRows }, () => new Set());
-    for (let i = 0; i < grassRows; i++) makeGrass(nextGenRow--, sets[i]);
+    for (let i = 0; i < grassRows; i++) {
+      // Sometimes put a power-up on an open square.
+      let power = null;
+      if (dist >= 8 && Math.random() < PICKUP_CHANCE) {
+        const open = [];
+        for (let c = 0; c < COLS; c++) if (!sets[i].has(c)) open.push(c);
+        power = { col: pick(open), type: Math.random() < 0.5 ? 'slow' : 'shield' };
+      }
+      makeGrass(nextGenRow--, sets[i], power);
+    }
   }
 
   function getRow(r) {
@@ -556,6 +620,7 @@
   function resetWorld() {
     for (const row of rows.values()) scene.remove(row.group);
     rows = new Map();
+    pickups = [];
     for (let r = 10; r >= -1; r--) makeGrass(r);
     nextGenRow = -2;
     camRow = 0;
@@ -597,7 +662,7 @@
       const row = getRow(r);
       if (row.type !== 'road') continue;
       const lane = row.lane;
-      for (const v of lane.cars) v.x += lane.dir * lane.speed * dt;
+      for (const v of lane.cars) v.x += lane.dir * lane.speed * trafficMul * dt;   // trafficMul < 1 = hourglass
       for (const v of lane.cars) {
         if (lane.dir > 0 && v.x > COLS + EDGE) {
           let minX = Infinity;
@@ -664,6 +729,61 @@
   catRoot.add(catBody);
   catRoot.scale.setScalar(1.45);         // a bit bigger than one tile so she reads clearly
   scene.add(catRoot);
+
+  // Soap-bubble shield around her while she has the bell.
+  const shieldBubble = new THREE.Mesh(SPHERE, new THREE.MeshLambertMaterial({
+    color: '#bfe9ff', emissive: new THREE.Color('#5ab4ff'), emissiveIntensity: 0.35,
+    transparent: true, opacity: 0.3, depthWrite: false }));
+  shieldBubble.position.y = 0.3;
+  shieldBubble.visible = false;
+  catRoot.add(shieldBubble);
+
+  // Pick up a power-up when she lands on its square.
+  function collectPickup() {
+    const p = pickups.find(p => !p.taken && p.row === cat.row && p.col === cat.col);
+    if (!p) return;
+    p.taken = true;
+    if (p.mesh.parent) p.mesh.parent.remove(p.mesh);
+    sfx.powerup();
+    if (p.type === 'slow') { slowTimer = SLOW_TIME; sfx.slow(); burst('bubble', 10); }
+    else { shield = true; burst('star', 10); }
+  }
+
+  // A car hit her while she had the bell: pop the bubble instead of ending the run.
+  function popShield() {
+    shield = false;
+    graceTimer = GRACE_TIME;
+    shake = 0.2;
+    burst('bubble', 14);
+    sfx.shieldPop();
+  }
+
+  let powersText = '';
+  function updatePowers(dt) {
+    if (state === 'play') {
+      slowTimer = Math.max(0, slowTimer - dt);
+      graceTimer = Math.max(0, graceTimer - dt);
+    }
+    // Cars ease into and out of slow motion.
+    const target = slowTimer > 0 ? SLOW_FACTOR : 1;
+    trafficMul += (target - trafficMul) * Math.min(1, dt * 6);
+    // Spin and bob the pickups; forget ones that were taken or scrolled away.
+    pickups = pickups.filter(p => !p.taken && rows.has(p.row));
+    for (const p of pickups) {
+      p.mesh.rotation.y += dt * 2;
+      p.mesh.position.y = 0.55 + Math.sin(time * 3 + p.col) * 0.06;
+    }
+    // Shield bubble, and blinking while she can't be hit.
+    shieldBubble.visible = shield && state === 'play';
+    shieldBubble.scale.setScalar(0.42 * (1 + Math.sin(time * 4) * 0.04));
+    catBody.visible = !(graceTimer > 0 && state === 'play' && (time * 12) % 2 < 1);
+    // Badge text
+    const parts = [];
+    if (shield) parts.push('🔔 Shield');
+    if (slowTimer > 0) parts.push(`⏳ Slow ${Math.ceil(slowTimer)}s`);
+    const text = state === 'play' ? parts.join(' · ') : '';
+    if (text !== powersText) { powersText = text; $('powers').textContent = text; }
+  }
   const catParts = {};
 
   (function buildCat() {
@@ -918,6 +1038,7 @@
     cat.x = cat.fromX + (cat.col - cat.fromX) * e;
     cat.y = cat.fromY + (cat.row - cat.fromY) * e;
     if (cat.t === 1) cat.lands++;                    // tells the model to play its landing bounce
+    if (cat.t === 1) collectPickup();
     if (cat.t === 1 && -cat.row > score) {
       score = -cat.row;
       if (score % 25 === 0) { sfx.milestone(); burst('heart', 16); }   // big celebration
@@ -948,7 +1069,12 @@
     if (row.type !== 'road') return;
     const cx = cat.x + 0.5, hw = 0.28;
     for (const v of row.lane.cars) {
-      if (cx + hw > v.x + 0.06 && cx - hw < v.x + v.len - 0.06) { crash(); return; }
+      if (cx + hw > v.x + 0.06 && cx - hw < v.x + v.len - 0.06) {
+        if (graceTimer > 0) return;                 // just lost her shield: can't be hit yet
+        if (shield) { popShield(); return; }
+        crash();
+        return;
+      }
     }
   }
 
@@ -1061,6 +1187,7 @@
     particles = [];
     resetWorld();
     resetCat();
+    slowTimer = 0; shield = false; graceTimer = 0; trafficMul = 1;
     state = 'play';
     $('startScreen').hidden = true; $('overScreen').hidden = true; $('pauseScreen').hidden = true;
     updateHud();
@@ -1118,6 +1245,7 @@
     watchPerformance(rawDt);
     if (state !== 'paused') {
       time += dt;
+      updatePowers(dt);
       updateTraffic(dt);
       if (state === 'play') {
         if (started) {                                           // bath time creeps forward on its own
