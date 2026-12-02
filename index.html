@@ -56,12 +56,6 @@
   kbd{background:#3a4260;border-radius:4px;padding:1px 6px;font-family:inherit;color:var(--text)}
   .blink{animation:blink 1.1s steps(2,start) infinite}
   @keyframes blink{to{visibility:hidden}}
-  #pad{display:none;grid-template-columns:repeat(3,64px);grid-template-rows:repeat(2,56px);gap:8px;flex-shrink:0}
-  #pad button{font-size:24px;border:0;border-radius:14px;background:var(--panel);color:var(--text);touch-action:none}
-  #pad button:active{background:#3a4260}
-  #pad .up{grid-column:2;grid-row:1} #pad .left{grid-column:1;grid-row:2}
-  #pad .down{grid-column:2;grid-row:2} #pad .right{grid-column:3;grid-row:2}
-  @media (pointer:coarse){#pad{display:grid}}
 </style>
 </head>
 <body>
@@ -84,7 +78,7 @@
         <p>The road never ends. Every row forward is a point, and the traffic gets a little faster the further you go. One hit and it's game over.</p>
         <button class="play" id="playBtn">Play</button>
         <p class="keys keys-only">Move with <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> · <kbd>Space</kbd> to start · <kbd>M</kbd> mutes · <kbd>P</kbd> pauses</p>
-        <p class="keys touch-only">Swipe to move, tap to hop forward, or use the arrow buttons.</p>
+        <p class="keys touch-only">Swipe up, down, left or right anywhere to move. Tap to hop forward.</p>
       </div>
 
       <div class="overlay" id="overScreen" hidden>
@@ -102,12 +96,6 @@
     </div>
   </div>
 
-  <div id="pad" aria-label="Movement buttons">
-    <button class="up" data-dir="up" aria-label="Up">▲</button>
-    <button class="left" data-dir="left" aria-label="Left">◀</button>
-    <button class="down" data-dir="down" aria-label="Down">▼</button>
-    <button class="right" data-dir="right" aria-label="Right">▶</button>
-  </div>
 </div>
 
 <!-- Three.js 3D engine, loaded from a public CDN (no download needed) -->
@@ -1013,26 +1001,35 @@
     if (e.code === 'KeyM') toggleMute();
   });
 
-  const canvas = renderer.domElement;
-  let touchStart = null;
-  canvas.addEventListener('touchstart', e => {
+  // Touch controls: swipe anywhere on the screen to hop that way, tap to hop forward.
+  // The hop fires as soon as the finger has moved far enough (no need to lift it),
+  // so quick swipes feel instant. Touches on buttons (Play, Restart, mute) are left alone.
+  const SWIPE_DIST = 28;    // pixels a finger must travel to count as a swipe
+  let touch = null;
+  document.addEventListener('touchstart', e => {
+    if (e.target.closest('button')) return;
     ensureAudio();
     const t = e.changedTouches[0];
-    touchStart = { x: t.clientX, y: t.clientY };
+    touch = { x: t.clientX, y: t.clientY, fired: false };
     e.preventDefault();
   }, { passive: false });
-  canvas.addEventListener('touchend', e => {
-    if (!touchStart) return;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - touchStart.x, dy = t.clientY - touchStart.y;
-    touchStart = null;
+  document.addEventListener('touchmove', e => {
+    if (!touch) return;
     e.preventDefault();
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) { move('up'); return; }
+    if (touch.fired) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touch.x, dy = t.clientY - touch.y;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_DIST) return;
+    touch.fired = true;
     move(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
   }, { passive: false });
-
-  document.querySelectorAll('#pad button').forEach(b =>
-    b.addEventListener('pointerdown', e => { e.preventDefault(); ensureAudio(); move(b.dataset.dir); }));
+  document.addEventListener('touchend', e => {
+    if (!touch) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touch.x, dy = t.clientY - touch.y;
+    if (!touch.fired && Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_DIST) move('up');   // a tap
+    touch = null;
+  }, { passive: false });
 
   $('playBtn').addEventListener('click', startGame);
   $('againBtn').addEventListener('click', startGame);
