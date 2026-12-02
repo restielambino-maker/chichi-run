@@ -130,9 +130,16 @@
   const MAX_SPEED_MUL = 4.0;
 
   // Bath time: a soapy tide that creeps forward once she starts moving.
-  // BATH_GAP = how many rows behind the camera's row it sits.
+  // It moves on its own, so rushing ahead builds a real head start.
+  // BATH_GAP = how far behind her it starts (and the closest the camera lets her walk back to).
+  // BATH_MAX_LEAD = the biggest head start she can build before it speeds up to keep pace.
   const BATH_GAP = 2.2;
-  const bathCreep = score => 0.35 + Math.min(0.4, score * 0.004);   // rows per second
+  const BATH_MAX_LEAD = 7;
+  const bathCreep = score => 0.55 + Math.min(0.45, score * 0.003);  // rows per second
+  // Rubber band: once she's more than BATH_CATCHUP_FROM rows ahead, the bath speeds up
+  // a little for every extra row, so a head start helps but slowly shrinks if she waits.
+  const BATH_CATCHUP_FROM = 4;
+  const BATH_CATCHUP_PER_ROW = 0.25;
 
   // Cars drive this far past the edges of the playable area before recycling.
   const EDGE = 7;
@@ -370,6 +377,7 @@
   let rows = new Map();   // row number -> { type, group, lane }
   let nextGenRow = 0;
   let camRow = 0;         // row the camera is centered on (only moves forward)
+  let bathZ = 2.2;        // where the bath's edge is (row); she's caught if she ends up behind it
   let particles = [], shake = 0, crashTimer = 0, time = 0, idleTime = 0;
   let started = false;    // the bath only starts creeping after her first hop
   let cause = 'car';      // what ended the run: 'car' or 'bath'
@@ -551,11 +559,11 @@
     for (let r = 10; r >= -1; r--) makeGrass(r);
     nextGenRow = -2;
     camRow = 0;
+    bathZ = BATH_GAP;
   }
 
   // ---- Bath time: soapy water with a line of bubbles along its edge ----
-  const bathEdge = () => camRow + BATH_GAP;            // she's caught if she ends up behind this
-  const bath = new THREE.Group();
+  const bathEdge = () => bathZ;  const bath = new THREE.Group();
   const water = box(60, 0.04, 40, new THREE.MeshLambertMaterial({ color: '#8fd3ff', transparent: true, opacity: 0.6 }),
                     0, 0.3, 20, { cast: false });
   bath.add(water);
@@ -885,7 +893,8 @@
     const [dx, dy, rot] = DIRS[dir];
     cat.targetRot = rot;
     idleTime = 0;
-    const lowest = Math.floor(bathEdge() - 0.1);    // can't step back into the bath
+    // Can't step back into the bath, or off the bottom of the screen.
+    const lowest = Math.min(Math.floor(bathEdge() - 0.1), Math.floor(camRow + BATH_GAP));
     const nc = Math.max(0, Math.min(COLS - 1, cat.col + dx));
     const nr = Math.min(lowest, cat.row + dy);
     if (nc === cat.col && nr === cat.row) return;
@@ -1111,7 +1120,12 @@
       time += dt;
       updateTraffic(dt);
       if (state === 'play') {
-        if (started) camRow -= bathCreep(score) * dt;           // bath time creeps forward
+        if (started) {                                           // bath time creeps forward on its own
+          const lead = bathZ - cat.y;                            // rows between her and the bath
+          const catchup = 1 + Math.max(0, lead - BATH_CATCHUP_FROM) * BATH_CATCHUP_PER_ROW;
+          bathZ -= bathCreep(score) * catchup * dt;
+          bathZ = Math.min(bathZ, camRow + BATH_MAX_LEAD);       // but never falls too far behind
+        }
         updateCat(dt);
         checkHit();
         if (state === 'play' && cat.y > bathEdge() - 0.1) caught();
